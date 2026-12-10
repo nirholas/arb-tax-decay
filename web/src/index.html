@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ArbTaxDecay: Prices the staleness of a pool: the longer a pool goes untraded, the more the next swap pays</title>
-<meta name="description" content="Prices the staleness of a pool: the longer a pool goes untraded, the more the next swap pays.">
+<title>ArbTaxDecay: Uniswap v4 hook that charges more the longer a pool is idle</title>
+<meta name="description" content="ArbTaxDecay is a Uniswap v4 hook that raises the swap fee the longer a pool has gone untraded, so stale-price arbitrage pays liquidity providers more. Oracle-free, unaudited.">
 <link rel="canonical" href="https://arb-tax-decay.pages.dev/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#07080b">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ArbTaxDecay">
 <meta property="og:title" content="ArbTaxDecay">
-<meta property="og:description" content="Prices the staleness of a pool: the longer a pool goes untraded, the more the next swap pays.">
+<meta property="og:description" content="ArbTaxDecay is a Uniswap v4 hook that raises the swap fee the longer a pool has gone untraded, so stale-price arbitrage pays liquidity providers more. Oracle-free, unaudited.">
 <meta property="og:url" content="https://arb-tax-decay.pages.dev/">
 <meta property="og:image" content="https://arb-tax-decay.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="ArbTaxDecay">
-<meta name="twitter:description" content="Prices the staleness of a pool: the longer a pool goes untraded, the more the next swap pays.">
+<meta name="twitter:description" content="ArbTaxDecay is a Uniswap v4 hook that raises the swap fee the longer a pool has gone untraded, so stale-price arbitrage pays liquidity providers more. Oracle-free, unaudited.">
 <meta name="twitter:image" content="https://arb-tax-decay.pages.dev/og.png">
 
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" title="For language models" href="/llms.txt">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"ArbTaxDecay","description":"Prices the staleness of a pool: the longer a pool goes untraded, the more the next swap pays.","url":"https://arb-tax-decay.pages.dev","codeRepository":"https://github.com/nirholas/arb-tax-decay","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"mev, lvr, dynamic-fee, oracle-free","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"ArbTaxDecay","description":"ArbTaxDecay is a Uniswap v4 hook that raises the swap fee the longer a pool has gone untraded, so stale-price arbitrage pays liquidity providers more. Oracle-free, unaudited.","url":"https://arb-tax-decay.pages.dev","codeRepository":"https://github.com/nirholas/arb-tax-decay","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"mev, lvr, dynamic-fee, oracle-free","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -82,6 +82,7 @@
     <div class="callout callout--warn"><h3>Where it does not help</h3><p>On a pool that trades continuously the surcharge is near zero, so this does nothing for a busy major pair. It is aimed at the long tail, where pools sit quiet for minutes or hours and the arbitrage on the first trade back is the whole of the provider loss.</p></div>
 
     <h2 id="using">Using it</h2>
+    <p>Deploy the hook with the chain's v4 <code>PoolManager</code> as its only constructor argument. <code>configure</code> is locked only by pool initialization, so call it and <code>initialize</code> in the same transaction.</p>
     <p>
       Uniswap v4 removed <code>hookData</code> from <code>initialize</code>, so per-pool parameters arrive out of band.
       Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards,
@@ -106,18 +107,6 @@ poolManager.initialize(key, startingSqrtPriceX96);</code></pre>
           <tr><td><code>maxSurcharge</code></td><td><code>uint24</code></td><td>hundredths of a bip (<code>3000</code> = 0.30%)</td></tr>
           <tr><td><code>halfLife</code></td><td><code>uint32</code></td><td>seconds</td></tr></tbody>
       </table>
-
-    <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
-import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
-
-const hook = getHook("arb-tax-decay");
-const key  = poolKeyFor({
-  hook: hookAddress("arb-tax-decay", 8453),   // Base
-  currencyA: USDC, currencyB: WETH,
-  tickSpacing: 60, dynamicFee: true,
-});</code></pre>
 
     <h2>What it reverts with</h2>
     <table>
