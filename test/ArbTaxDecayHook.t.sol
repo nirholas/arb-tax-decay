@@ -68,6 +68,19 @@ contract ArbTaxDecayHookTest is ForgeTest {
         hook.configure(poolKey, ArbTaxDecayHook.Config({baseFee: 1, maxSurcharge: 1, halfLife: 1}));
     }
 
+    /// @dev Configuration is only frozen by initialization, not by the first `configure` call, so whoever configures last
+    /// before `initialize` sets the terms. Creators should configure and initialize in one transaction.
+    function test_configure_canBeRepeatedUntilThePoolIsInitialized() public {
+        PoolKey memory other = poolKey;
+        other.tickSpacing = 30;
+        hook.configure(other, ArbTaxDecayHook.Config({baseFee: 500, maxSurcharge: 500, halfLife: 60}));
+        hook.configure(other, ArbTaxDecayHook.Config({baseFee: 900, maxSurcharge: 100, halfLife: 120}));
+        (uint24 baseFee, uint24 maxSurcharge, uint32 halfLife) = hook.configOf(other.toId());
+        assertEq(baseFee, 900);
+        assertEq(maxSurcharge, 100);
+        assertEq(halfLife, 120);
+    }
+
     function test_configure_zeroHalfLife_reverts() public {
         PoolKey memory other = poolKey;
         other.tickSpacing = 30;
