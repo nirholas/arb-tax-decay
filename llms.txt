@@ -1,12 +1,13 @@
 # arb-tax-decay
 
-> Prices the staleness of a pool: the longer a pool goes untraded, the more the next swap pays.
+> ArbTaxDecay is a Uniswap v4 hook that raises the swap fee the longer a pool has gone untraded, so stale-price arbitrage pays liquidity providers more. Oracle-free, unaudited.
 
-arb-tax-decay is an open-source repository by nirholas, part of the three.ws ecosystem.
+arb-tax-decay is an open-source Uniswap v4 hook (Solidity, Foundry, Apache-2.0) by nirholas, part of the three.ws ecosystem. Not deployed, not audited.
 
 ## Docs
 
 - [README](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md): install, usage and reference
+- [What it does](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md#what-it-does)
 - [How it works](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md#how-it-works)
 - [Prior art](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md#prior-art)
 - [Where it does not help](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md#where-it-does-not-help)
@@ -15,6 +16,7 @@ arb-tax-decay is an open-source repository by nirholas, part of the three.ws eco
 - [The callbacks it claims](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md#the-callbacks-it-claims)
 - [It says what it is, on-chain](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md#it-says-what-it-is-on-chain)
 - [Build and test](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md#build-and-test)
+- [FAQ](https://github.com/nirholas/arb-tax-decay/blob/HEAD/README.md#faq)
 - [AGENTS.md](https://github.com/nirholas/arb-tax-decay/blob/HEAD/AGENTS.md): guidance for coding agents
 - [Full text for LLMs](https://github.com/nirholas/arb-tax-decay/blob/HEAD/llms-full.txt): the README inlined
 

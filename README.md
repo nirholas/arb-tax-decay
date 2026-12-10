@@ -1,30 +1,40 @@
 # ArbTaxDecay
 
-<!-- three.ws:badges -->
-[![GitHub stars](https://img.shields.io/github/stars/nirholas/arb-tax-decay?style=flat&logo=github)](https://github.com/nirholas/arb-tax-decay/stargazers) [![License](https://img.shields.io/github/license/nirholas/arb-tax-decay?style=flat)](https://github.com/nirholas/arb-tax-decay/blob/HEAD/LICENSE) [![Last commit](https://img.shields.io/github/last-commit/nirholas/arb-tax-decay?style=flat)](https://github.com/nirholas/arb-tax-decay/commits) [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat)](https://github.com/nirholas/arb-tax-decay/pulls) [![AI agent friendly](https://img.shields.io/badge/AI%20agents-AGENTS.md%20%2B%20llms.txt-6d5dfc?style=flat)](https://github.com/nirholas/arb-tax-decay/blob/HEAD/AGENTS.md)
-<!-- /three.ws:badges -->
-
-
-**Prices the staleness of a pool: the longer a pool goes untraded, the more the next swap pays.**
-
-A production Uniswap v4 hook. It prices every swap by overriding the pool's LP fee, so the value it captures is paid to in-range liquidity and never to the hook. No owner, no pause switch, no upgrade path.
+ArbTaxDecay is a Uniswap v4 hook that raises a pool's swap fee the longer the pool has gone without a trade, so the arbitrageur who brings a stale price back to market pays more to the liquidity providers. It is unaudited and needs no price oracle.
 
 - **Site:** https://arb-tax-decay.pages.dev
 - **Catalogue:** https://hookforge.pages.dev
 - **Contract:** [`src/hooks/ArbTaxDecayHook.sol`](src/hooks/ArbTaxDecayHook.sol)
 - **Licence:** Apache-2.0
 
+## What it does
+
+| | |
+| --- | --- |
+| Callbacks | `afterInitialize`, `beforeSwap` (2 of 14, address mask `0x1080`) |
+| Fee | Dynamic LP fee. `beforeSwap` returns the fee with the override flag, so the pool must be created with `LPFeeLibrary.DYNAMIC_FEE_FLAG` |
+| Fee curve | `baseFee + maxSurcharge * elapsed / (elapsed + halfLife)`, clamped to the protocol maximum of 100%. `elapsed` is seconds since the pool's last swap (or its initialization) |
+| Where value goes | The surcharge is an LP fee, paid to in-range liquidity by the pool. The hook has no payable function and takes no balance delta, so it holds no swapper funds |
+| Pools served | Any number of pools, each with its own `baseFee`, `maxSurcharge` and `halfLife` |
+| Admin | None. No owner, no pause, no upgrade path. Anyone may call `configure` for a pool that is not initialized yet |
+| Constructor | `ArbTaxDecayHook(IPoolManager poolManager)` |
+| Oracle | None |
+
 ## How it works
 
-Loss-versus-rebalancing is the dominant cost of providing liquidity to a constant-function AMM. It is paid when an arbitrageur brings a stale pool price back to the market price, and the size of that arbitrage grows with how long the pool sat unpriced. Ordinary flow does not have this property: a swap that lands one second after another swap is almost certainly not an arbitrage, because there was no time for the reference price to drift.
+Loss-versus-rebalancing (LVR) is the main cost of providing liquidity to a constant-function AMM. It is paid when an arbitrageur moves a stale pool price back to the market price, and the size of that trade grows with how long the pool sat unpriced. A swap that lands one second after another swap is almost certainly not an arbitrage, because the reference price had no time to drift.
 
-This hook turns that observation into a fee. It measures the time since the pool last traded and adds a surcharge that grows with it along a saturating curve, capped at `maxSurcharge`: surcharge(elapsed) = maxSurcharge * elapsed / (elapsed + halfLife) At `elapsed == halfLife` the arbitrageur pays half the cap; a swap in the same second as the previous one pays only `baseFee`. The surcharge is an LP fee, so the value it captures is paid to in-range liquidity providers.
+The hook turns that observation into a fee. On every swap it reads the time since the previous swap, stores the new timestamp, and returns a fee that adds a surcharge to `baseFee` along a saturating curve capped at `maxSurcharge`:
 
-The hook never custodies funds and holds no privileged role. Two properties make this cheap to reason about. It needs no oracle, so there is nothing to manipulate and no liveness dependency.
+```
+surcharge(elapsed) = maxSurcharge * elapsed / (elapsed + halfLife)
+```
 
-And it is monotone in a quantity the arbitrageur cannot control: waiting longer to arbitrage a pool only raises the toll, so the strategy that minimizes the tax is to trade the pool more often, which is exactly the behaviour that keeps the price fresh for everyone else. Prior art: dynamic-fee hooks keyed on realized volatility or on price movement are common, and the LVR literature (Milionis, Moallemi, Roughgarden, Zhang) motivates charging arbitrageurs more. Keying the fee on time-since-last- trade rather than on a price signal is the part that is new here, and it is what removes the oracle.
+At `elapsed == halfLife` the swapper pays half the cap. A swap in the same second as the previous one pays only `baseFee`. The curve approaches `maxSurcharge` but never reaches it. Because only time enters the formula, there is nothing to manipulate and no liveness dependency on a feed.
 
-Limitation, stated plainly: on a pool that trades continuously the surcharge is near zero, so this hook does nothing for a busy major pair. It is aimed at the long tail, where pools are quiet for minutes or hours at a time and the arbitrage on the first trade back is the whole of the LP's loss.
+Waiting longer to arbitrage a pool only raises the toll, so the cheapest way to pay less is to trade the pool more often, which keeps the price fresh for everyone else. Only swaps restart the clock: adding or removing liquidity does not.
+
+Two read functions let an integrator quote the curve without a swap: `quoteFee(poolId)` for a swap landing now, and `feeAfter(poolId, quietSeconds)` for any hypothetical gap. Each swap emits `StalenessPriced(id, elapsedSeconds, fee)`.
 
 ## Prior art
 
@@ -36,15 +46,15 @@ On a pool that trades continuously the surcharge is near zero, so this does noth
 
 ## Using it
 
-Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards, including you.
+Deploy the hook with the chain's v4 `PoolManager` as its only constructor argument (see [Deploy](#deploy); the address must have the `0x1080` bits, so the deploy script mines a CREATE2 salt). Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band: call `configure` for a pool key whose pool does not exist yet, then initialize. Once the pool exists its parameters can no longer change.
 
 ```solidity
 hook.configure(
     key,
     ArbTaxDecayHook.Config({
-        baseFee: /* uint24 */ 0,
-        maxSurcharge: /* uint24 */ 0,
-        halfLife: /* uint32 */ 0
+        baseFee: 500,        // 0.05% when the pool traded in the same second
+        maxSurcharge: 9500,  // up to 0.95% more
+        halfLife: 600        // ten quiet minutes add half of maxSurcharge
     })
 );
 
@@ -53,6 +63,8 @@ poolManager.initialize(key, startingSqrtPriceX96);
 
 The pool's `fee` field must be `LPFeeLibrary.DYNAMIC_FEE_FLAG`. The hook rejects a pool initialized without it.
 
+`configure` is not locked by the first call, only by initialization: until the pool exists, anyone can call it again and overwrite the terms (`test_configure_canBeRepeatedUntilThePoolIsInitialized` pins this). Configure and initialize in the same transaction, from a script or a multicall, so nobody can slip in between.
+
 ### Parameters
 
 | Parameter | Type | Units |
@@ -60,6 +72,40 @@ The pool's `fee` field must be `LPFeeLibrary.DYNAMIC_FEE_FLAG`. The hook rejects
 | `baseFee` | `uint24` | hundredths of a bip (`3000` = 0.30%) |
 | `maxSurcharge` | `uint24` | hundredths of a bip (`3000` = 0.30%) |
 | `halfLife` | `uint32` | seconds |
+
+## FAQ
+
+### What is ArbTaxDecay?
+
+A Uniswap v4 hook that makes the swap fee depend on how long a pool has been quiet. The fee starts at `baseFee` for back-to-back swaps and climbs toward `baseFee + maxSurcharge` the longer nobody trades.
+
+### How does it reduce loss-versus-rebalancing for liquidity providers?
+
+The arbitrage that corrects a stale price is large exactly when the pool has been idle. Charging more after a long gap means that arbitrage pays a bigger fee to in-range LPs. It does not stop the arbitrage and it does not guarantee the LP comes out ahead.
+
+### Does it use a price oracle?
+
+No. The fee is a function of block timestamps only: the time of the previous swap and the current block time.
+
+### Where does the extra fee go?
+
+To liquidity providers. The hook returns an LP fee override, which the `PoolManager` applies to the swap like any other LP fee. The hook never receives tokens.
+
+### Who can change the fee parameters?
+
+Nobody after the pool is initialized. Before that, anyone can call `configure` for that pool key, and the last call wins. Configure and initialize in one transaction.
+
+### Which chains does it work on?
+
+Any chain with a Uniswap v4 `PoolManager`. [`src/libraries/Chains.sol`](src/libraries/Chains.sol) carries the `PoolManager` address for 18 chains (including Ethereum, Base, Arbitrum, Optimism, Unichain, Polygon, BNB Chain and Robinhood Chain), and the deploy script reads it from `block.chainid`. The addresses in [`hook.json`](hook.json) marked `deterministic` are mined CREATE2 results with no code at them: nothing in this repository is deployed.
+
+### Is it audited? Is it safe to use with real funds?
+
+No third party has reviewed it. It is built on OpenZeppelin's `BaseOverrideFee` hook base and tested against a real `PoolManager` with unit and fuzz tests, which is not an audit.
+
+### Is it useful on a busy pair?
+
+No. On a pool that trades every few seconds the surcharge stays near zero. It targets pools that sit idle for minutes or hours.
 
 ## What it reverts with
 
@@ -115,25 +161,15 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL
 forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify
 ```
 
-Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain. See [`docs/deploying.md`](docs/deploying.md).
+Needs a funded deployer on the target chain: `PRIVATE_KEY` in the environment, or `--account` / `--ledger`. See [`docs/deploying.md`](docs/deploying.md).
 
 ## Status
 
-**Unaudited.** Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** Built on OpenZeppelin's hook bases and tested against a real `PoolManager`. No third party has reviewed this code. Read "where it does not help" above before putting money behind it.
 
 Not affiliated with Uniswap Labs.
 
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/arb-tax-decay&type=Date)](https://www.star-history.com/#nirholas/arb-tax-decay&Date)
-
 <!-- three.ws:growth -->
-## Support the project
-
-If arb-tax-decay saves you time, **[star it on GitHub](https://github.com/nirholas/arb-tax-decay)**. Stars are how other developers and AI agents find the repositories worth trusting, and they cost you one click.
-
-Know someone who would use it? [Post on X](https://twitter.com/intent/tweet?text=arb-tax-decay%3A%20Prices%20the%20staleness%20of%20a%20pool%3A%20the%20longer%20a%20pool%20goes%20untraded%2C%20the%20more%20the%20next%20swap%20pays&url=https%3A%2F%2Fgithub.com%2Fnirholas%2Farb-tax-decay) · [Share on Bluesky](https://bsky.app/intent/compose?text=arb-tax-decay%3A%20Prices%20the%20staleness%20of%20a%20pool%3A%20the%20longer%20a%20pool%20goes%20untraded%2C%20the%20more%20the%20next%20swap%20pays%20https%3A%2F%2Fgithub.com%2Fnirholas%2Farb-tax-decay) · [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Farb-tax-decay) · [Submit to Hacker News](https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fgithub.com%2Fnirholas%2Farb-tax-decay&t=arb-tax-decay%3A%20Prices%20the%20staleness%20of%20a%20pool%3A%20the%20longer%20a%20pool%20goes%20untraded%2C%20the%20more%20the%20next%20swap%20pays) · [Share on Reddit](https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Farb-tax-decay&title=arb-tax-decay%3A%20Prices%20the%20staleness%20of%20a%20pool%3A%20the%20longer%20a%20pool%20goes%20untraded%2C%20the%20more%20the%20next%20swap%20pays)
-
 ## Built for AI agents too
 
 Coding agents and LLM tooling can read this repo directly: [AGENTS.md](./AGENTS.md), [llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt). Point an agent at `https://github.com/nirholas/arb-tax-decay` and it has the context it needs.
@@ -143,10 +179,6 @@ Coding agents and LLM tooling can read this repo directly: [AGENTS.md](./AGENTS.
 - [All repositories by nirholas](https://github.com/nirholas/nirholas#readme): the full catalog, grouped by topic
 - [three.ws](https://three.ws): the platform for 3D AI agents with Solana wallets, a skill marketplace and x402 payments
 - Questions or ideas: [open an issue](https://github.com/nirholas/arb-tax-decay/issues) or [start a discussion](https://github.com/nirholas/arb-tax-decay/discussions)
-
-## Contributors
-
-[![Contributors](https://contrib.rocks/image?repo=nirholas/arb-tax-decay)](https://github.com/nirholas/arb-tax-decay/graphs/contributors)
 
 <!-- /three.ws:growth -->
 
